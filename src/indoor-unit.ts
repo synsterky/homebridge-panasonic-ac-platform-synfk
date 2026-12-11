@@ -604,8 +604,9 @@ export default class IndoorUnitAccessory {
     this.timerRefreshDeviceStatus = null;
 
     const isActive = this.service.getCharacteristic(this.platform.Characteristic.Active).value === 1;
-    const refreshWhenOn = this.deviceConfig?.refreshWhenOn ?? 10;
-    const refreshWhenOff = this.deviceConfig?.refreshWhenOff ?? 60;
+    // Minutes. Clamped because setTimeout fires after 1 ms when the delay overflows, which would hammer the API.
+    const refreshWhenOn = this.refreshMinutes(this.deviceConfig?.refreshWhenOn, 10);
+    const refreshWhenOff = this.refreshMinutes(this.deviceConfig?.refreshWhenOff, 60);
 
     if ((isActive === true && refreshWhenOn !== 0) || (isActive === false && refreshWhenOff !== 0)) {
       this.timerRefreshDeviceStatus = setTimeout(
@@ -613,6 +614,10 @@ export default class IndoorUnitAccessory {
         isActive ? refreshWhenOn * 60000 : refreshWhenOff * 60000,
       );
     }
+  }
+
+  private refreshMinutes(value: unknown, fallback: number): number {
+    return typeof value === 'number' && Number.isFinite(value) ? Math.min(Math.max(Math.trunc(value), 0), 1440) : fallback;
   }
 
   // ===============================================================================================================================================
@@ -920,14 +925,14 @@ export default class IndoorUnitAccessory {
     const parameters: ComfortCloudDeviceUpdatePayload = {};
     if (value) {
       // if Swing Left Right is enabled than set Swing Auto (Up Down and Left Right)
-      if (this.deviceStatus.fanAutoMode === 3) {
+      if (this.deviceStatus?.fanAutoMode === 3) {
         parameters.fanAutoMode = 0;
       } else {
         parameters.fanAutoMode = 2;
       }
       this.platform.log[(this.platform.platformConfig.logsLevel >= 1) ? 'info' : 'debug'](`${this.accessory.displayName}: Swing Up Down On`);
     } else {
-      if (this.deviceStatus.fanAutoMode === 0) {
+      if (this.deviceStatus?.fanAutoMode === 0) {
         parameters.fanAutoMode = 3;
       } else {
         parameters.fanAutoMode = 1;
@@ -944,14 +949,14 @@ export default class IndoorUnitAccessory {
     const parameters: ComfortCloudDeviceUpdatePayload = {};
     if (value) {
       // if Swing Up Down is enabled than set Swing Auto (Up Down and Left Right)
-      if (this.deviceStatus.fanAutoMode === 2) {
+      if (this.deviceStatus?.fanAutoMode === 2) {
         parameters.fanAutoMode = 0;
       } else {
         parameters.fanAutoMode = 3;
       }
       this.platform.log[(this.platform.platformConfig.logsLevel >= 1) ? 'info' : 'debug'](`${this.accessory.displayName}: Swing Left Right On`);
     } else {
-      if (this.deviceStatus.fanAutoMode === 0) {
+      if (this.deviceStatus?.fanAutoMode === 0) {
         parameters.fanAutoMode = 2;
       } else {
         parameters.fanAutoMode = 1;
@@ -1058,7 +1063,8 @@ export default class IndoorUnitAccessory {
           // Workaround - API not storing fanSpeed and ecoMode.
           // Apply only when device is turned off and it is turning on
           // and there is no command to set fanSpeed or ecoMode.
-          if (this.deviceStatus.operate === 0
+          // The status is missing if the first refresh failed, e.g. Comfort Cloud was unreachable at startup.
+          if (this.deviceStatus?.operate === 0
               && this.sendDeviceUpdatePayload.operate === 1
               && !Object.prototype.hasOwnProperty.call(this.sendDeviceUpdatePayload, 'fanSpeed')
               && !Object.prototype.hasOwnProperty.call(this.sendDeviceUpdatePayload, 'ecoMode')) {

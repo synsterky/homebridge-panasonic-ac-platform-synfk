@@ -24,6 +24,8 @@ import crypto from 'crypto';
 export default class ComfortCloudApi {
   token;
   tokenRefresh;
+  private reLoginFailures = 0;
+  private refreshTokenTimeout?: NodeJS.Timeout;
   clientId;
   state;
   location;
@@ -44,6 +46,7 @@ export default class ComfortCloudApi {
   */
   async login() {
     this.log.debug('Comfort Cloud: login()');
+    this.log.addSecret(this.config.password);
 
     // 2 FA TOTP (not necessary for know, it only calculate PIN, but Panasonic API not require it yet).
     // Check if the key is given and if it has 32 characters
@@ -103,7 +106,7 @@ export default class ComfortCloudApi {
     this.log.debug(`app_client_id: ${APP_CLIENT_ID}`);
 
     const code_verifier = base64URLEncode(crypto.randomBytes(32));
-    this.log.debug(`code_verifier: ${code_verifier}`);
+    this.log.addSecret(code_verifier);
 
     const code_challenge = base64URLEncode(sha256(code_verifier));
     this.log.debug(`code_challenge: ${code_challenge}`);
@@ -145,7 +148,6 @@ export default class ComfortCloudApi {
         this.log.debug(`location: ${this.location}`);
         this.state = getQuerystringParameterFromHeaderEntryUrl(response, 'location', 'state', 'https://authglb.digital.panasonic.com');
         this.log.debug(`state: ${this.state}`);
-        this.log.debug('code: ' + getQuerystringParameterFromHeaderEntryUrl(response, 'location', 'code', 'https://authglb.digital.panasonic.com'));
       })
       .catch((error: AxiosError) => {
         this.log.error('Comfort Cloud - Authorize - Error');
@@ -261,7 +263,6 @@ export default class ComfortCloudApi {
         this.log.debug('Comfort Cloud - Login follow redirect - Success');
         this.log.debug(response.data);
         this.code = getQuerystringParameterFromHeaderEntryUrl(response, 'location', 'code', 'https://authglb.digital.panasonic.com');
-        this.log.debug(`code: ${this.code}`);
       })
       .catch((error: AxiosError) => {
         this.log.error('Comfort Cloud - Login follow redirect - Error');
@@ -294,9 +295,9 @@ export default class ComfortCloudApi {
         this.log.debug('Comfort Cloud - Get new token - Success');
         this.log.debug(response.data);
         this.token = response.data.access_token;
-        this.log.debug(`token: ${this.token}`);
         this.tokenRefresh = response.data.refresh_token;
-        this.log.debug(`tokenRefresh: ${this.tokenRefresh}`);
+        this.log.addSecret(this.token);
+        this.log.addSecret(this.tokenRefresh);
       })
       .catch((error: AxiosError) => {
         this.log.error('Comfort Cloud - Get new token - Error');
@@ -307,35 +308,55 @@ export default class ComfortCloudApi {
 
     // Client ID --------------------------------------------------------------
 
-    await client.request({
-      method: 'post',
-      url: 'https://accsmart.panasonic.com/auth/v2/login',
-      headers: {
-        ...this.getBaseRequestHeaders(),
-        'X-User-Authorization-V2': 'Bearer ' + this.token,
-      },
-      data: {
-        'language': 0,
-      },
-      validateStatus: status => (status >= 200 && status < 300) || status === 200,
-    })
-      .then((response) => {
+    // The API answers 401 with code 4106 ("New version app has been published") when
+    // X-APP-VERSION is not the version it expects. Try the remaining known versions.
+    const candidates: string[] = this.config.appVersionCandidates?.length
+      ? this.config.appVersionCandidates
+      : [this.config.finalAppVersion];
+    let candidateIndex = Math.max(candidates.indexOf(this.config.finalAppVersion), 0);
+
+    for (;;) {
+      try {
+        const response = await client.request({
+          method: 'post',
+          url: 'https://accsmart.panasonic.com/auth/v2/login',
+          headers: {
+            ...this.getBaseRequestHeaders(),
+            'X-User-Authorization-V2': 'Bearer ' + this.token,
+          },
+          data: {
+            'language': 0,
+          },
+        });
         this.log.debug('Comfort Cloud - Client ID - Success');
         this.log.debug(response.data);
         this.clientId = response.data.clientId;
         this.log.debug(`clientId: ${this.clientId}`);
-      })
-      .catch((error: AxiosError) => {
+        break;
+      } catch (error: any) {
+        const isOutdatedVersion = error?.response?.status === 401 && error?.response?.data?.code === 4106;
+        if (isOutdatedVersion && candidateIndex + 1 < candidates.length) {
+          candidateIndex++;
+          this.log.info(`Comfort Cloud rejected app version ${this.config.finalAppVersion} as outdated. `
+            + `Retrying with ${candidates[candidateIndex]}.`);
+          this.config.finalAppVersion = candidates[candidateIndex];
+          continue;
+        }
         this.log.error('Comfort Cloud - Client ID - Error');
+        if (isOutdatedVersion) {
+          this.log.error(`Comfort Cloud rejected app version ${this.config.finalAppVersion} as outdated. `
+            + 'Set "Overwrite Version" in the plugin settings to the current Android app version.');
+        }
         this.log.debug(JSON.stringify(error, null, 2));
         return Promise.reject(error);
-      });
+      }
+    }
 
 
     // Set timer to refresh token --------------------------------------------
 
     // Refresh token just a moment before the expiration of 24 hours
-    setTimeout(this.refreshToken.bind(this), 86300000);
+    this.scheduleTokenRefresh();
 
   }
 
@@ -365,21 +386,48 @@ export default class ComfortCloudApi {
         this.log.debug('Comfort Cloud - refreshToken() - Success');
         this.log.debug(response.data);
         this.token = response.data.access_token;
-        this.log.debug(`token: ${this.token}`);
         this.tokenRefresh = response.data.refresh_token;
-        this.log.debug(`tokenRefresh: ${this.tokenRefresh}`);
+        this.log.addSecret(this.token);
+        this.log.addSecret(this.tokenRefresh);
 
         // Refresh token just a moment before the expiration of 24 hours
-        setTimeout(this.refreshToken.bind(this), 86300000);
+        this.scheduleTokenRefresh();
       })
-      .catch((error: AxiosError) => {
+      .catch(async (error: AxiosError) => {
+        // Runs from a timer, so it must not reject: log and log in again instead.
         this.log.error('Comfort Cloud - refreshToken() - Error');
         this.log.debug(JSON.stringify(error, null, 2));
         this.token = null;
         this.tokenRefresh = null;
-        this.login.bind(this);
-        return Promise.reject(error);
+        await this.reLogin();
       });
+  }
+
+  /**
+   * Replaces a refresh that is still scheduled (e.g. from an earlier login), so there is only ever one.
+   */
+  private scheduleTokenRefresh() {
+    clearTimeout(this.refreshTokenTimeout);
+    this.refreshTokenTimeout = setTimeout(this.refreshToken.bind(this), 86300000);
+  }
+
+  /**
+   * Log in again after a failed token refresh. A successful login schedules the next refresh.
+   * On failure retry after 5, 30 and 60 minutes, then every 8 hours (the same schedule as the platform's own
+   * login retries). 401 and 429 mean wrong credentials or a locked account, so they go straight to 8 hours.
+   */
+  private async reLogin() {
+    try {
+      await this.login();
+      this.reLoginFailures = 0;
+    } catch (error: any) {
+      this.reLoginFailures++;
+      const status = error?.response?.status;
+      const delayMinutes = (status === 401 || status === 429) ? 480 : ([5, 30, 60][this.reLoginFailures - 1] ?? 480);
+      this.log.error(`Comfort Cloud - re-login after failed token refresh failed: ${error?.message ?? error}. `
+        + `Next attempt in ${delayMinutes} minutes.`);
+      setTimeout(() => this.reLogin(), delayMinutes * 60000);
+    }
   }
 
   // NEW API - END ----------------------------------------------------------------------------------
@@ -508,9 +556,9 @@ export default class ComfortCloudApi {
 
     // Generate 6 digit PIN code calculated by key
     const key2fa = this.config.key2fa;
-    const key2fa_masked = key2fa.replace(key2fa.substring(4, 28), '(...)');
+    this.log.addSecret(key2fa);
     const code2fa = generateTOTP(key2fa);
-    this.log.info('2FA TOTP, for key: ' + key2fa_masked + ', PIN code: ' + code2fa);
+    this.log.info('2FA TOTP PIN code: ' + code2fa);
   }
 
   // Get devices ----------------------------------------------------------------------------------
@@ -687,22 +735,23 @@ export default class ComfortCloudApi {
    * @returns An object containing all required HTTP headers for Comfort Cloud requests.
    */
   getBaseRequestHeaders() {
+    // One timestamp for the header and the signature: they have to match
+    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
     return {
       'Accept': 'application/json; charset=UTF-8',
       'Content-Type': 'application/json',
       'User-Agent': 'G-RAC',
       'X-APP-NAME': 'Comfort Cloud',
-      'X-APP-TIMESTAMP': new Date().toISOString().replace('T', ' ').slice(0, 19),
+      'X-APP-TIMESTAMP': timestamp,
       'X-APP-TYPE': '1',
       'X-APP-VERSION': this.config.finalAppVersion,
-      'X-CFC-API-KEY': this.getCfcApiKey() ?? '0',
+      'X-CFC-API-KEY': this.getCfcApiKey(timestamp) ?? '0',
     };
   }
 
-  getCfcApiKey() {
+  getCfcApiKey(date = new Date().toISOString().replace('T', ' ').slice(0, 19)) {
     try {
       // Parse date in 'YYYY-MM-DD HH:MM:SS' format and convert to timestamp (UTC milliseconds)
-      const date = new Date().toISOString().replace('T', ' ').slice(0, 19);
       this.log.debug('Date used for CfcApiKey generation: ' + date);
       const dateUTC = new Date(date + ' UTC');
       const timestampMs = dateUTC.getTime().toString();

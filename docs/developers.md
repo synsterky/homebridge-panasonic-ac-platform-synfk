@@ -39,6 +39,8 @@ npm run build-watch
 
 ### Test changes
 
+Run `npm test` after `npm run build` to check Homebridge registration, discovery, status reads and control against simulated Comfort Cloud responses. This smoke test requires no Panasonic credentials.
+
 #### Testing portions of the plugin
 
 To test just the login and discovery process locally follow these steps:

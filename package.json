@@ -17,7 +17,7 @@
   "homepage": "https://github.com/homebridge-panasonic-ac-platform/homebridge-panasonic-ac-platform#readme",
   "engines": {
     "homebridge": "^1.8.0 || ^2.0.0-beta.0",
-    "node": "^20.19.0 || ^22.15.0"
+    "node": "^20.19.0 || ^22.15.0 || ^24.0.0 || ^26.0.0"
   },
   "main": "dist/index.js",
   "scripts": {
@@ -25,6 +25,7 @@
     "lint": "eslint src/ --ext .ts --max-warnings=0",
     "build": "npm run clean && tsc",
     "build-watch": "npm run clean && tsc -w",
+    "test": "node --test test/smoke.cjs",
     "prepublishOnly": "npm run lint && npm run build",
     "postpublish": "npm run clean",
     "test-login": "npx tsx ./test/test-login.ts",
@@ -42,7 +43,7 @@
   ],
   "dependencies": {
     "axios": "^1.7.2",
-    "axios-cookiejar-support": "^6.0.2",
+    "axios-cookiejar-support": "^6.0.5",
     "cheerio": "^1.0.0",
     "jssha": "^3.3.1",
     "tough-cookie": "^6.0.0"
@@ -52,7 +53,7 @@
     "@typescript-eslint/eslint-plugin": "^7.0.0",
     "@typescript-eslint/parser": "^7.0.0",
     "eslint": "^8.13.0",
-    "homebridge": "^1.4.1",
+    "homebridge": "^2.5.1",
     "rimraf": "^6.0.0",
     "ts-node": "^10.7.0",
     "typescript": "^5.3.3"

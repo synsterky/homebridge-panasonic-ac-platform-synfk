@@ -1,6 +1,5 @@
-import {
+import type {
   API,
-  APIEvent,
   Characteristic,
   DynamicPlatformPlugin,
   Logger,
@@ -70,24 +69,56 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
      * in order to ensure they weren't added to homebridge already. This event can also be used
      * to start discovery of new accessories.
      */
-    this.api.on(APIEvent.DID_FINISH_LAUNCHING, () => {
+    this.api.on('didFinishLaunching', () => {
       this.log.debug('Finished launching and restored cached accessories.');
       this.configurePlugin();
     });
   }
 
   async configurePlugin() {
-    await this.checkAppVersion();
-    await this.loginAndDiscoverDevices();
+    try {
+      await this.checkAppVersion();
+      await this.loginAndDiscoverDevices();
+    } catch (error: any) {
+      this.log.error(`Error while starting the plugin: ${error?.message ?? error}`);
+    }
   }
 
-  async checkAppVersion() {
+  /**
+   * @param keepWorkingVersion For checks while the plugin is running. Login may have had to fall back to an older
+   *   version because Comfort Cloud rejected the preferred one, and requests after login can't fall back. So the
+   *   version in use is only replaced when a new preferred version turns up. At startup the preferred version is used.
+   */
+  async checkAppVersion(keepWorkingVersion = false) {
+    // Requests are sent with X-APP-TYPE 1 (Android), so the Comfort Cloud API only accepts
+    // the current Android app version. The iOS version can be ahead of it (e.g. iOS 5.1.1
+    // vs Android 5.1.0), in which case the API rejects login with code 4106.
+    this.log.debug('Attempting to fetch latest Comfort Cloud version from the Play Store.');
+
+    try {
+      const response = await axios.get('https://play.google.com/store/apps/details?id=com.panasonic.ACCsmart&hl=en', {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      const match = String(response.data).match(/\["(\d+\.\d+\.\d+)"\]/);
+      if (!match) {
+        throw new Error('Version not found in Play Store response');
+      }
+      const version = match[1];
+      this.log.debug('Fetch latest Comfort Cloud version from the Play Store - Success: ' + version);
+      if (this.platformConfig.playStoreAppVersion !== undefined && this.platformConfig.playStoreAppVersion !== version) {
+        this.log.info('New Play Store version: ' + version);
+      }
+      this.platformConfig.playStoreAppVersion = version;
+    } catch (error: any) {
+      this.log.error('Error fetching Play Store version: ' + error.message);
+    }
+
     this.log.debug('Attempting to fetch latest Comfort Cloud version from the App Store.');
 
     try {
       const response = await axios.get('https://itunes.apple.com/lookup?id=1348640525');
       const version = response.data.results[0].version;
-      this.log.debug('Fetch latest Comfort Cloud version - Success: ' + version);
+      this.log.debug('Fetch latest Comfort Cloud version from the App Store - Success: ' + version);
       if (this.platformConfig.appStoreAppVersion !== undefined && this.platformConfig.appStoreAppVersion !== version) {
         this.log.info('New App Store version: ' + version);
       }
@@ -96,11 +127,26 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
       this.log.error('Error fetching App Store version: ' + error.message);
     }
 
-    this.platformConfig.finalAppVersion = this.platformConfig.overwriteVersion || this.platformConfig.appStoreAppVersion || APP_VERSION;
+    // Versions to try in order of preference. If the API rejects one as outdated (code 4106),
+    // ComfortCloudApi falls back to the next one.
+    const previousPreferredVersion = this.platformConfig.appVersionCandidates?.[0];
+    this.platformConfig.appVersionCandidates = [...new Set([
+      this.platformConfig.overwriteVersion,
+      this.platformConfig.playStoreAppVersion,
+      this.platformConfig.appStoreAppVersion,
+      APP_VERSION,
+    ].filter(Boolean))];
+    const preferredVersion = this.platformConfig.appVersionCandidates[0];
+    if (!keepWorkingVersion || !this.platformConfig.finalAppVersion || preferredVersion !== previousPreferredVersion) {
+      this.platformConfig.finalAppVersion = preferredVersion;
+    }
 
     let logOutput = '';
     if (this.platformConfig.overwriteVersion) {
       logOutput += `Overwrite version (plugin config): ${this.platformConfig.overwriteVersion}. `;
+    }
+    if (this.platformConfig.playStoreAppVersion) {
+      logOutput += `Play Store version: ${this.platformConfig.playStoreAppVersion}. `;
     }
     if (this.platformConfig.appStoreAppVersion) {
       logOutput += `App Store version: ${this.platformConfig.appStoreAppVersion}. `;
@@ -131,11 +177,7 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
         this.noOfFailedLoginAttempts = 0;
         this.discoverDevices();
 
-        // set timer to check app version in 24 hours
-        clearTimeout(this._checkAppVersionTimeout);
-        this._checkAppVersionTimeout = setTimeout(() => {
-          this.checkAppVersion();
-        }, 86400000);
+        this.scheduleAppVersionCheck();
       })
       .catch((error) => {
         this.noOfFailedLoginAttempts++;
@@ -169,17 +211,32 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
         this.log.error(`Next login attempt in ${nextRetryDelay / 60} minutes.`);
         clearTimeout(this._loginRetryTimeout);
         this._loginRetryTimeout = setTimeout(async () => {
-          await this.checkAppVersion();
-          this.loginAndDiscoverDevices();
+          await this.configurePlugin();
         }, nextRetryDelay * 1000);
       });
+  }
+
+  /**
+   * Checks for a new app version every 24 hours, so that Comfort Cloud accepting only a newer version doesn't need a
+   * restart. Replaces a check that is still scheduled, so there is only ever one.
+   */
+  private scheduleAppVersionCheck() {
+    clearTimeout(this._checkAppVersionTimeout);
+    this._checkAppVersionTimeout = setTimeout(async () => {
+      try {
+        await this.checkAppVersion(true);
+      } catch (error: any) {
+        this.log.error(`Error checking app version: ${error?.message ?? error}`);
+      }
+      this.scheduleAppVersionCheck();
+    }, 86400000);
   }
 
   /**
    * This function is invoked when Homebridge restores cached accessories from disk at startup.
    * It should be used to set up event handlers for characteristics and update respective values.
    */
-  configureAccessory(accessory: PlatformAccessory<PanasonicAccessoryContext>) {
+  configureAccessory(accessory: PlatformAccessory) {
     this.log.info(`Loading accessory '${accessory.displayName}' from cache.`);
 
     /**
@@ -189,7 +246,7 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
      * But we need to add the restored accessory to the
      * accessories cache so we can access it during that process.
      */
-    this.accessories.push(accessory);
+    this.accessories.push(accessory as PlatformAccessory<PanasonicAccessoryContext>);
   }
 
 

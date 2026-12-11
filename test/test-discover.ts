@@ -1,7 +1,11 @@
-import { Logger } from 'homebridge';
+import type { API, Logger } from 'homebridge';
+import { dirname, join } from 'node:path';
 import PanasonicPlatform from '../src/platform';
 import config from './config';
-import { HomebridgeAPI } from 'homebridge/lib/api';
+
+const { HomebridgeAPI } = require(join(dirname(require.resolve('homebridge')), 'api.js')) as {
+  HomebridgeAPI: new () => API;
+};
 
 // we are abusing console as logger here
 const platform = new PanasonicPlatform(
@@ -9,6 +13,4 @@ const platform = new PanasonicPlatform(
   config,
   new HomebridgeAPI,
 );
-platform.getAppVersion();
-
-platform.loginAndDiscoverDevices();
+platform.configurePlugin();
