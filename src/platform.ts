@@ -1,6 +1,5 @@
-import {
+import type {
   API,
-  APIEvent,
   Characteristic,
   DynamicPlatformPlugin,
   Logger,
@@ -70,7 +69,7 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
      * in order to ensure they weren't added to homebridge already. This event can also be used
      * to start discovery of new accessories.
      */
-    this.api.on(APIEvent.DID_FINISH_LAUNCHING, () => {
+    this.api.on('didFinishLaunching', () => {
       this.log.debug('Finished launching and restored cached accessories.');
       this.configurePlugin();
     });
@@ -179,7 +178,7 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
    * This function is invoked when Homebridge restores cached accessories from disk at startup.
    * It should be used to set up event handlers for characteristics and update respective values.
    */
-  configureAccessory(accessory: PlatformAccessory<PanasonicAccessoryContext>) {
+  configureAccessory(accessory: PlatformAccessory) {
     this.log.info(`Loading accessory '${accessory.displayName}' from cache.`);
 
     /**
@@ -189,7 +188,7 @@ export default class PanasonicPlatform implements DynamicPlatformPlugin {
      * But we need to add the restored accessory to the
      * accessories cache so we can access it during that process.
      */
-    this.accessories.push(accessory);
+    this.accessories.push(accessory as PlatformAccessory<PanasonicAccessoryContext>);
   }
 
 

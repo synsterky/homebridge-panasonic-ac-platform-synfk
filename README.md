@@ -26,7 +26,7 @@ This plugin can be easily installed through Homebridge UI or via [NPM](https://w
 
     npm install -g homebridge-panasonic-ac-platform
 
-Node v20.19.0 or above is required.
+Supported Node.js versions are 20.19+, 22.15+, 24.x, and 26.x. To run on Node.js 26, use a Homebridge release that supports Node.js 26, such as Homebridge 2.5.1.
 
 ## Configure plugin
 Configure the plugin through the settings UI or in the JSON editor.
