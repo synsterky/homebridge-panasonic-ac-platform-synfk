@@ -15,13 +15,15 @@ test('Homebridge discovers a Comfort Cloud unit, reads its status and sends a co
   const status = { parameters: { operate: 1, insideTemperature: 24, outTemperature: 30, temperatureSet: 22, operationMode: 2 } };
   const response = (data, headers = {}) => ({ data, headers, status: headers.location ? 302 : 200 });
   const replies = [
-    ['get', 'https://itunes.apple.com/lookup?id=1348640525', response({ results: [{ version: '3.0.10' }] })],
+    ['get', 'https://play.google.com/store/apps/details?id=com.panasonic.ACCsmart&hl=en', response('<script>["5.1.1"]</script>')],
+    ['get', 'https://itunes.apple.com/lookup?id=1348640525', response({ results: [{ version: '5.1.2' }] })],
     ['get', 'https://authglb.digital.panasonic.com/authorize', response('', { location: '/start?state=fixture' })],
     ['get', 'https://authglb.digital.panasonic.com/start?state=fixture', response('', { 'set-cookie': ['_csrf=fixture; Path=/'] })],
     ['post', 'https://authglb.digital.panasonic.com/usernamepassword/login', response('<input type="hidden" name="wresult" value="fixture">')],
     ['post', 'https://authglb.digital.panasonic.com/login/callback', response('', { location: '/finish' })],
     ['get', 'https://authglb.digital.panasonic.com/finish', response('', { location: 'panasonic-iot-cfc://callback?code=fixture' })],
     ['post', 'https://authglb.digital.panasonic.com/oauth/token', response({ access_token: 'fixture-token', refresh_token: 'fixture-refresh' })],
+    ['post', 'https://accsmart.panasonic.com/auth/v2/login', { status: 401, data: { code: 4106 } }],
     ['post', 'https://accsmart.panasonic.com/auth/v2/login', response({ clientId: 'fixture-client' })],
     ['get', 'https://accsmart.panasonic.com/device/group', response({ groupList: [{ deviceList: [device] }] })],
     ['get', 'https://accsmart.panasonic.com/deviceStatus/now/fixture-unit', response(status)],
@@ -38,7 +40,11 @@ test('Homebridge discovers a Comfort Cloud unit, reads its status and sends a co
       errors.push(`Unexpected request: ${config.method} ${config.url}`);
       throw new Error(errors.at(-1));
     }
-    return { ...reply[2], config };
+    const result = { ...reply[2], config };
+    if (result.status >= 400) {
+      throw new axios.AxiosError(`Request failed with status code ${result.status}`, 'ERR_BAD_REQUEST', config, undefined, result);
+    }
+    return result;
   };
 
   const api = new HomebridgeAPI();
@@ -46,11 +52,12 @@ test('Homebridge discovers a Comfort Cloud unit, reads its status and sends a co
   require(pluginEntry)(api);
   const [platformName, Platform] = await platformRegistration;
   assert.equal(platformName, 'Panasonic AC Platform');
-  const logger = { info() {}, debug() {}, error: (...messages) => errors.push(messages.join(' ')) };
+  const logs = [];
+  const logger = { info: message => logs.push(message), debug: message => logs.push(message), error: message => errors.push(message) };
   const platform = new Platform(logger, {
     email: 'fixture@example.invalid',
-    password: 'fixture',
-    logsLevel: 0,
+    password: 'fixture-password',
+    logsLevel: 2,
     devices: [{ name: device.deviceGuid, refreshWhenOn: 0, refreshWhenOff: 0 }],
   }, api);
 
@@ -74,11 +81,15 @@ test('Homebridge discovers a Comfort Cloud unit, reads its status and sends a co
   await setImmediate();
   assert.deepEqual(errors, []);
   assert.equal(replies.length, 0);
-  assert.equal(JSON.parse(requests[3].data)._csrf, 'fixture');
-  assert.equal(requests[4].data, 'wresult=fixture');
-  assert.equal(JSON.parse(requests[6].data).code, 'fixture');
-  assert.equal(requests[8].headers.get('X-User-Authorization-V2'), 'Bearer fixture-token');
-  assert.equal(requests[8].headers.get('X-Client-Id'), 'fixture-client');
+  assert.equal(JSON.parse(requests[4].data)._csrf, 'fixture');
+  assert.equal(requests[5].data, 'wresult=fixture');
+  assert.equal(JSON.parse(requests[7].data).code, 'fixture');
+  assert.equal(requests[8].headers.get('X-APP-VERSION'), '5.1.1');
+  assert.equal(requests[9].headers.get('X-APP-VERSION'), '5.1.2');
+  assert.equal(requests[10].headers.get('X-APP-VERSION'), '5.1.2');
+  assert.equal(requests[10].headers.get('X-User-Authorization-V2'), 'Bearer fixture-token');
+  assert.equal(requests[10].headers.get('X-Client-Id'), 'fixture-client');
+  assert.doesNotMatch(logs.join('\n'), /fixture-(?:password|token|refresh)/);
   assert.deepEqual(JSON.parse(requests.at(-1).data), { deviceGuid: device.deviceGuid, parameters: { operate: 0 } });
 
   platform.configureAccessory(accessory);
